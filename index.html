@@ -185,6 +185,8 @@
       }
       .chip.on { background: var(--moon); border-color: var(--moon); color: #3a2a08; font-weight: 900; }
       .timer-note { text-align: center; color: var(--moon); font-size: .85rem; font-weight: 700; min-height: 1.4em; margin: 8px 0 0; }
+      .play-note { display: none; text-align: center; color: #f2b950; background: rgba(242, 185, 80, .12); border: 1px solid #4a5878; border-radius: 12px; font-size: .9rem; font-weight: 700; line-height: 1.6; padding: 10px 14px; margin: 12px 4px 0; }
+      .play-note.show { display: block; }
       .end-panel { display: none; text-align: center; padding: 8px 16px 22px; }
       .end-panel.show { display: block; }
       .end-panel p { color: #f6efdb; font-size: 1.2rem; font-weight: 900; margin: 6px 0 14px; }
@@ -299,6 +301,7 @@
               <button class="chip" id="chainChip" type="button">つぎの絵本も続けて再生</button>
             </div>
             <p class="timer-note" id="timerNote"></p>
+            <p class="play-note" id="playNote" role="status"></p>
           </div>
 
           <div class="end-panel" id="endPanel">
@@ -313,7 +316,7 @@
 
     </div>
 
-    <audio id="narrator" preload="auto"></audio>
+    <audio id="narrator" preload="auto" playsinline></audio>
 
     <script>
       var BOOKS = [
@@ -442,15 +445,63 @@
         document.getElementById("iconPause").style.display = current.playing ? "block" : "none";
       }
 
+      function showPlayNote(msg) {
+        var note = document.getElementById("playNote");
+        note.textContent = msg;
+        note.classList.add("show");
+      }
+      function hidePlayNote() {
+        var note = document.getElementById("playNote");
+        note.textContent = "";
+        note.classList.remove("show");
+      }
+
+      var playToken = 0;
       function playCurrent() {
-        audio.currentTime = 0;
-        var p = audio.play();
-        if (p && p.catch) p.catch(function () {});
-        current.playing = true;
-        setPlayingUI();
+        hidePlayNote();
+        var token = ++playToken;
+        var srcAtStart = audio.src;
+        function attempt() {
+          if (token !== playToken || audio.src !== srcAtStart) return;
+          try { audio.currentTime = 0; } catch (e) { /* not seekable yet */ }
+          var p = audio.play();
+          current.playing = true;
+          setPlayingUI();
+          if (p && p.catch) {
+            p.catch(function (err) {
+              if (token !== playToken) return;
+              if (err && err.name === "AbortError" && audio.readyState < 3) {
+                /* load() interrupted this play; retry once the page audio is ready */
+                var retry = function () {
+                  audio.removeEventListener("canplay", retry);
+                  if (token === playToken && current.playing) attempt();
+                };
+                audio.addEventListener("canplay", retry);
+                return;
+              }
+              current.playing = false;
+              setPlayingUI();
+              showPlayNote("音声を再生できませんでした。端末の音量と、ブラウザの自動再生設定をご確認のうえ、もう一度再生ボタンを押してください。");
+            });
+          }
+        }
+        if (audio.readyState >= 3) {
+          attempt();
+        } else {
+          /* Wait until this page's narration can actually play before calling
+             play(): calling play() right after load() races the load and the
+             browser silently aborts it, which also stops auto page-turning. */
+          var onReady = function () {
+            audio.removeEventListener("canplay", onReady);
+            if (token === playToken && audio.src === srcAtStart) attempt();
+          };
+          audio.addEventListener("canplay", onReady);
+          if (audio.readyState === 0) audio.load();
+        }
       }
 
       function pausePlayback() {
+        playToken++;
         audio.pause();
         current.playing = false;
         if (advanceTimer) { clearTimeout(advanceTimer); advanceTimer = null; }
@@ -487,6 +538,12 @@
         } else {
           finishBook();
         }
+      });
+      audio.addEventListener("error", function () {
+        if (!audio.src) return;
+        current.playing = false;
+        setPlayingUI();
+        showPlayNote("音声を読み込めませんでした。通信状態をご確認のうえ、ページを進めるか、もう一度再生ボタンを押してください。");
       });
       audio.addEventListener("pause", function () {
         if (current.playing && audio.ended === false && audio.currentTime > 0 && audio.duration && audio.currentTime < audio.duration) {
